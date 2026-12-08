@@ -1,49 +1,49 @@
 import os
-import argparse
 from pathlib import Path
 import time
 import RBC_Statement_to_CSV as rbc
 
-def timer(func):
-    """just curious how long it takes. want to have verboseness"""
+
+def measure_runtime(func):
+    """Decorator that measures and prints the execution time of a function."""
     def wrapper(*args, **kwargs):
-        start = time.time()
+        start_time = time.time()
         result = func(*args, **kwargs)
-        stop = time.time()
-        delta = stop - start
-        print(f"Time taken = {delta}")
+        elapsed_time = time.time() - start_time
+        print(f"Time taken = {elapsed_time}")
         return result
     return wrapper
 
-@timer
-def apply(path):
+
+@measure_runtime
+def process_path(target_path):
+    """Recursively process a file or directory of statements using the RBC parser."""
+    # Resolve the shared output folder relative to the project root.
     output_directory = Path(__file__).resolve().parent.parent / "outputs"
     assert output_directory.is_dir(), f"Output directory does not exist: {output_directory}"
-    accounted = []
-    if os.path.isfile(path):
-        # accounted.append(path)
-        print('processing: ', path)
-        # handle edge cases: output dir DNE
-        accounted.append(rbc.main(path, output_directory))
-    elif os.path.isdir(path):
-        for name, dirs, files in os.walk(path):
-            dirs.sort()
-            files.sort()
-            # if dirs != []:
-            #     for dir in dirs:
-            #         apply(os.path.join(name, dir))
-            for file in files:
-                full_name = os.path.join(name, file)
-                apply(full_name)
-                # accounted.append(full_name)
-    # accounted.sort()
+
+    processed_results = []
+    if os.path.isfile(target_path):
+        # Process a single statement file directly.
+        print("processing: ", target_path)
+        processed_results.append(rbc.process_statement(target_path, output_directory))
+    elif os.path.isdir(target_path):
+        # Walk subdirectories and files in sorted order, recursing into each item.
+        for current_dir, subdirs, filenames in os.walk(target_path):
+            subdirs.sort()
+            filenames.sort()
+            for filename in filenames:
+                full_path = os.path.join(current_dir, filename)
+                process_path(full_path)
     else:
-        raise Exception("input not a file or dir")  # make it if not pdf or dir
-    print(accounted)
+        raise ValueError("Input path is neither a valid file nor a directory")
+
+    print(processed_results)
     return None
 
-sfile = Path.home() / "Downloads/RBC/RBC_CC" # put particular statement here
+
+default_statement_dir = Path.home() / "Downloads/RBC/RBC_CC"
+
 if __name__ == "__main__":
-    ## make sfile something you give in he cli
-    output = apply(sfile)
-# trdf, acctdf = apply(sfile)
+    # Run batch processing on the default statement directory.
+    process_path(default_statement_dir)

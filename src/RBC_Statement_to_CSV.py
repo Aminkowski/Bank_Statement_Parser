@@ -1,225 +1,170 @@
 import re
-import os
-# from pathlib import Path
 import pandas as pd
 from pdfminer.high_level import extract_text
 
-def descval(text):
-    """from text to list of dollar values and the preceding text (their description)"""
-    amount = re.compile(r"-?\$\d*,?\d+\.\d{2}")
-    split = amount.findall(text)
-    temp = text
-    dvplist = []
-    for cost in split:
-        pair = temp.split(cost, 1)
-        dvplist.append( (pair[0], cost) )
-        temp = pair[1]
-    return dvplist
 
-def condmod(item):
-    """looks at a ("description", value) and uses conditionals to return better description"""
-    """unfortunately I haven't found a way to make this part neat and intuitive. 
-        Transactions usually have an ID, so I filtered them based on that.
-        the only exceptions that I've found to this are the inlurance premium and it's tax.
-        Then there is the metadata that comes with each statement. 
-        in the case of the final and initial balance it's just a straightforward matching.
-        for the minimum balance there always seems to be a null string associate with an instance of it.
-        for the credit limit and remaining balance it seems to suffices to look for an associated keyword in the preceding text.
-        For now I've cut some corners by letting 
-        Availablecredit, Payments&credits, Purchases&debits, Cashadvances, Interest, Fees
-        be caught by a len < 20 rule. it's arbitrary and error prone so this is where i need to look if something funki is going on.
-        FOR EXAMPLE CAN CATCH A NONSENSE DESCRIPTION THAT IS <20 LENGTH
-        or can dismiss an appropriate description that is longer than 20 characters
-        the latter is however caught by the acctDict function, where
-        if a long description item has a unique cost associated with it we get a runtime error.
-        so really I just need to be paranoid about the first case
-        """
-    # Transactions
-    idmatch = re.search(r"\d{23}", item[0]) # assuming (23 digits = id) and (id iff a transaction)
-    if idmatch:   # transactions first because most common
-        id = idmatch.group(0)
-        impure_desc = item[0].split(id)[0]
-        if len(impure_desc) > 50:
-            cleaner_desc = impure_desc.split("DATEDATE")[1] # if no datedate, then error
-            return [cleaner_desc, item[1], True]
-        return [impure_desc, item[1], True]
-    # ALL OF THE BELOW TRANSACTIONS CAN BE CRINGE IF AT THE BEGINNING OF THE PAGE.
-    elif item[0][10:] == "BALANCEPROTECTORPREMIUM" or item[0][10:] == "PROVINCIALTAX" or item[0].find("ANNUALFEE") >= 0:
-        return [item[0], item[1], True]
-    elif item[0].find("FIRSTREPORT") >= 0:
-        return [item[0][0:21], item[1], True]
-    elif item[0].find("CASHADVANCEINTEREST") >= 0 or item[0].find("PURCHASEINTEREST") >= 0:
-        return [item[0], item[1], True]
-    #               HENCE THIS. i wish i could avoid this nicely.
-    elif item[0].endswith("BALANCEPROTECTORPREMIUM"):
-        n = item[0].find("BALANCEPROTECTORPREMIUM")
-        return [item[0][n-10:], item[1], True]
-    # ClosingAccountBalance
-    elif item[0] == "NEWBALANCE" or item[0] == "ClosingAccountBalance" or item[0] == "CREDITBALANCE":
-        return ["ClosingBalance", item[1], False]
-    # PreviousAccountBalance
-    elif item[0] == "PREVIOUSACCOUNTBALANCE" or item[0] == "PREVIOUSSTATEMENTBALANCE":
-        return ["PreviousBalance", item[1], False]
-    # MinimumPayment
-    elif item[0] == "":
-        return ["MinimumPayment", item[1], False]
-    # Availablecredit, Payments&credits, Purchases&debits, Cashadvances, Interest, Fees
-    elif len(item[0]) < 21:
-        return [item[0], item[1], False]
-    # CreditLimit
-    elif item[0].find("Creditlimit") >= 0:
-        return ["CreditLimit", item[1], False]
-    elif item[0].find("Remaining") >= 0:
-        return ["RemainingBalance", item[1], False]
+def extract_description_amount_pairs(text):
+    """Split statement text into (preceding_text, dollar_amount_str) pairs."""
+    amount_pattern = re.compile(r"-?\$\d*,?\d+\.\d{2}")
+    amounts = amount_pattern.findall(text)
+
+    remaining_text = text
+    pairs = []
+    for amount_str in amounts:
+        before_amount, remaining_text = remaining_text.split(amount_str, 1)
+        pairs.append((before_amount, amount_str))
+
+    return pairs
+
+
+def classify_item(item):
+    """Classify a (raw_description, amount_str) pair as a transaction or account summary field."""
+    raw_desc, amount_str = item
+
+    # Transactions typically contain a 23-digit identifier; strip text before/after it as needed.
+    id_match = re.search(r"\d{23}", raw_desc)
+    if id_match:
+        tx_id = id_match.group(0)
+        desc_before_id = raw_desc.split(tx_id)[0]
+        if len(desc_before_id) > 50:
+            cleaned_desc = desc_before_id.split("DATEDATE")[1]
+            return [cleaned_desc, amount_str, True]
+        return [desc_before_id, amount_str, True]
+
+    # Handle non-ID transaction entries (insurance, fees, interest, statement report markers).
+    if (
+        raw_desc[10:] == "BALANCEPROTECTORPREMIUM"
+        or raw_desc[10:] == "PROVINCIALTAX"
+        or raw_desc.find("ANNUALFEE") >= 0
+    ):
+        return [raw_desc, amount_str, True]
+    elif raw_desc.find("FIRSTREPORT") >= 0:
+        return [raw_desc[0:21], amount_str, True]
+    elif raw_desc.find("CASHADVANCEINTEREST") >= 0 or raw_desc.find("PURCHASEINTEREST") >= 0:
+        return [raw_desc, amount_str, True]
+    elif raw_desc.endswith("BALANCEPROTECTORPREMIUM"):
+        idx = raw_desc.find("BALANCEPROTECTORPREMIUM")
+        return [raw_desc[idx - 10 :], amount_str, True]
+
+    # Normalize known account summary labels.
+    elif raw_desc in ("NEWBALANCE", "ClosingAccountBalance", "CREDITBALANCE"):
+        return ["ClosingBalance", amount_str, False]
+    elif raw_desc in ("PREVIOUSACCOUNTBALANCE", "PREVIOUSSTATEMENTBALANCE"):
+        return ["PreviousBalance", amount_str, False]
+    elif raw_desc == "":
+        return ["MinimumPayment", amount_str, False]
+
+    # Short descriptions are treated as summary fields; longer ones map to known balance labels.
+    elif len(raw_desc) < 21:
+        return [raw_desc, amount_str, False]
+    elif raw_desc.find("Creditlimit") >= 0:
+        return ["CreditLimit", amount_str, False]
+    elif raw_desc.find("Remaining") >= 0:
+        return ["RemainingBalance", amount_str, False]
     else:
-        return [item[0], item[1], False]
+        return [raw_desc, amount_str, False]
 
-def cadtonum(dval):
-    """takes a string representing a CAD value and turns it into a float"""
-    intval = dval.partition('$')
-    vallst = intval[2].split(',')   # 2 entry is number string.
-    valstr = ""
-    for g in vallst:
-        valstr += g
-    if intval[0]=='':
-        dval = float(valstr)
-    elif intval[0]=='-':
-        dval = -1*float(valstr)
+
+def parse_cad_amount(amount_str):
+    """Convert a CAD currency string (e.g., '$1,234.56' or '-$50.00') to a float."""
+    sign_or_prefix, _, digits_part = amount_str.partition("$")
+    cleaned_number = "".join(digits_part.split(","))
+
+    if sign_or_prefix == "":
+        return float(cleaned_number)
+    elif sign_or_prefix == "-":
+        return -1.0 * float(cleaned_number)
     else:
-        print("ERROR: unexpected input")
-    return dval
+        raise ValueError(f"Unexpected currency prefix in amount: {amount_str}")
 
-def PDFtoLists(file):
-    """Just does all the stuff, to one statement, and returns the important content"""
-    # first just checking file type
-    # if os.path.isfile(file):
-    #     print('processing: ', file)
-    # else:
-    #     raise RuntimeError('not a file')
-    # if not broken, do stuff
-    text = extract_text(file)   # pdf content into raw string
-    dv = descval(text)
-    temp = []   # somewhat refining the dv data
-    for i in dv:
-        temp.append(condmod(i))
+
+def parse_statement_pdf(pdf_path):
+    """Extract parsed transactions and account summary items from a single statement PDF."""
+    raw_text = extract_text(pdf_path)
+    raw_pairs = extract_description_amount_pairs(raw_text)
+    classified_items = [classify_item(pair) for pair in raw_pairs]
+
     transactions = []
-    accountdata = []
-    for t in temp:
-        if t[2]:
-            transactions.append([t[0][10:], cadtonum(t[1]), t[0][0:5], t[0][5:10]])
+    account_items = []
+    for desc, amount_str, is_transaction in classified_items:
+        numeric_amount = parse_cad_amount(amount_str)
+        if is_transaction:
+            # Leading 10 characters encode dates/prefixes (first 5 and next 5 chars), followed by description.
+            transactions.append([desc[10:], numeric_amount, desc[0:5], desc[5:10]])
         else:
-            accountdata.append([t[0], cadtonum(t[1])])
-    return (transactions, accountdata)
+            account_items.append([desc, numeric_amount])
 
-def acctDict(acct):
-    """Turns non-transaction entries into a dict of acct infos, after checking the "redundant" entries are clear"""
-    dux = []
-    leg = []
-    for x in acct:
-        if len(x[0]) > 20:
-            dux.append(x)
+    return transactions, account_items
+
+
+def build_account_summary(account_items):
+    """Filter redundant long labels and build a clean dictionary of account summary values."""
+    long_items = []
+    short_items = []
+    for item in account_items:
+        if len(item[0]) > 20:
+            long_items.append(item)
         else:
-            leg.append(x)
-    # print(len(leg))     # would be nice to make leg a dictionary
-    for r in dux:
-        isRedundant = False
-        for h in leg:
-            if r[1] == h[1]:
-                isRedundant = True
-        # isRedundant = False
-        if not isRedundant:
-            if r[0] == "SUBTOTALOFMONTHLYACTIVITY":    # only appears when got a new CC.
-                continue    # useless info, except maybe to know CC changed
-            raise RuntimeError(f"the item:\n{r}\n needs a label")
-    # if here, no errors were found. so all dux are redundant and thrown out
-    acctSummary = {}    # by making it a dict, repeat values are eliminated
-    for pair in leg:
-        acctSummary[pair[0]] = pair[1]
-    return acctSummary
+            short_items.append(item)
 
-def reprParsed(trs, vals):
+    # Discard long entries whose dollar amount already matches a short summary item.
+    for long_item in long_items:
+        has_matching_amount = any(long_item[1] == short_item[1] for short_item in short_items)
+        if not has_matching_amount:
+            if long_item[0] == "SUBTOTALOFMONTHLYACTIVITY":
+                continue
+            raise RuntimeError(f"Unlabeled account item encountered:\n{long_item}")
+
+    account_summary = {}
+    for label, value in short_items:
+        account_summary[label] = value
+
+    return account_summary
+
+
+def print_parsed_statement(transactions, account_summary):
+    """Print parsed transactions and account summary fields to stdout."""
     print("TRANSACTIONS")
-    for i in trs:
-        print(i)
+    for tx in transactions:
+        print(tx)
     print("ACCOUNT SUMMARY")
-    for i in vals:
-        print(i, vals[i])
+    for key, value in account_summary.items():
+        print(key, value)
 
-def check(acct, trns):
-    # Sum up transactions according to Summary Categories provided
-    Payments = 0
-    Purchases = 0
-    # CashAdvances = 0
-    # Interest = 0
-    # Fees = 0
-    for trn in trns:
-        # print(trn)
-        # if trn[0].find("INTEREST") >= 0:
-        #     Interest += trn[1]
-        #     print(f"{trn} is an interest")
-        # elif trn[0].find("SERVICECHARGE") >= 0 or trn[0].endswith("ANNUALFEE"):
-        #     Fees += trn[1]
-        #     print(f"{trn} is a Fee")
-        # elif trn[0].find("ATMCASHADV") >= 0:
-        #     CashAdvances += trn[1]
-        #     print(f"{trn} is a Cash Advance")
-        if trn[1] > 0:
-            Purchases += trn[1]
+
+def verify_balance_consistency(account_summary, transactions):
+    """Verify that net transaction flow matches the change between previous and closing balances."""
+    total_payments = 0.0
+    total_purchases = 0.0
+
+    for tx in transactions:
+        amount = tx[1]
+        if amount > 0:
+            total_purchases += amount
         else:
-            Payments -= trn[1]
-    # for i in acct:
-    #     print(i, acct[i])
-    # Check sums match summary data
-    # if abs(Purchases - acct["Purchases&debits"]) > 0.005:
-    #     print(Purchases)
-    #     print(acct["Purchases&debits"])
-    #     raise RuntimeError("Potentially missed a purchase transaction")
-    # elif abs(Payments + acct["Payments&credits"]) > 0.005:
-    #     raise RuntimeError("Potentially missed a payment transaction")
-    # elif abs(CashAdvances - acct["Cashadvances"]) > 0.005:
-    #     raise RuntimeError("Potentially missed a Cash Advance transaction")
-    # elif abs(Interest - acct["Interest"]) > 0.005:
-    #     raise RuntimeError("Potentially missed an Interest Fee")
-    # elif abs(Fees - acct["Fees"]) > 0.005:
-    #     raise RuntimeError("Potentially missed a Fee")
-    # else:
-    delta = acct["ClosingBalance"] - acct["PreviousBalance"]
-    allGood = True if abs(delta - (Purchases - Payments)) < 0.005 else False
-    if allGood:
+            total_payments -= amount
+
+    balance_delta = account_summary["ClosingBalance"] - account_summary["PreviousBalance"]
+    net_activity = total_purchases - total_payments
+
+    if abs(balance_delta - net_activity) < 0.005:
         print("All transactions have been accounted for")
     else:
         raise RuntimeError("Potentially missed a transaction")
 
-def main(file, output_directory):
-    print(file)
-    transactions, accountdata = PDFtoLists(file)
-    acctVals = acctDict(accountdata)
-    check(acctVals, transactions)
-    # if any mistakes have happened, the above will throw a runtime error
-    trdf = pd.DataFrame(transactions)
-    acctdf = pd.Series(acctVals, name='amount')
-    # print(len(trdf), len(acctdf))
-    date = re.search(r"\d{4}-\d{2}-\d{2}", str(file)).group(0)
-    # trdf.to_csv(f"../CC_Transaction_CSVs/CC_{date}.csv")
-    # acctdf.to_csv(f"../CC_MetaData_CSVs/CCdata_{date}.csv")
-    trdf.to_csv(f"{output_directory}/CC_{date}.csv")
-    acctdf.to_csv(f"{output_directory}/CCdata_{date}.csv")
-    # reprParsed(transactions, acctVals)
-    return (trdf, acctdf)
 
-# sfile =  # put particular statement here
-# main(sfile)
-# transactions, accountdata = PDFtoLists(sfile)
-# print("transasctions")
-# for tr in transactions:
-#     print(tr)
-# print("account data")
-# for da in accountdata:
-#     print(da)
-# print(len(accountdata))
-# actd = acctDict(accountdata)
-# for i in actd:
-#     print(i, actd[i])
-# print(f"length of the dict = {len(actd)}")
-# script_dir = Path(__file__).resolve().parent
-# cc_dir = Path.home() / "Downloads/RBC/RBC_CC"
+def process_statement(pdf_path, output_directory):
+    """Parse a statement PDF, validate balances, and write transactions and summary CSVs."""
+    print(pdf_path)
+    transactions, account_items = parse_statement_pdf(pdf_path)
+    account_summary = build_account_summary(account_items)
+    verify_balance_consistency(account_summary, transactions)
+
+    transactions_df = pd.DataFrame(transactions)
+    summary_series = pd.Series(account_summary, name="amount")
+
+    statement_date = re.search(r"\d{4}-\d{2}-\d{2}", str(pdf_path)).group(0)
+    transactions_df.to_csv(f"{output_directory}/CC_{statement_date}.csv")
+    summary_series.to_csv(f"{output_directory}/CCdata_{statement_date}.csv")
+
+    return transactions_df, summary_series
