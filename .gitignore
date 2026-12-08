@@ -1,0 +1,7 @@
+output/
+CC_*.csv
+CCdata_*.csv
+*.db
+*.sqlite
+*.sqlite3
+__pycache__/

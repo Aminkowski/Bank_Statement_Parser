@@ -1,4 +1,6 @@
 import os
+import argparse
+from pathlib import Path
 import time
 import RBC_Statement_to_CSV as rbc
 
@@ -15,11 +17,14 @@ def timer(func):
 
 @timer
 def apply(path):
+    output_directory = Path(__file__).resolve().parent.parent / "outputs"
+    assert output_directory.is_dir(), f"Output directory does not exist: {output_directory}"
     accounted = []
     if os.path.isfile(path):
         # accounted.append(path)
         print('processing: ', path)
-        accounted.append(rbc.main(path))
+        # handle edge cases: output dir DNE
+        accounted.append(rbc.main(path, output_directory))
     elif os.path.isdir(path):
         for name, dirs, files in os.walk(path):
             dirs.sort()
@@ -32,8 +37,13 @@ def apply(path):
                 apply(full_name)
                 # accounted.append(full_name)
     # accounted.sort()
+    else:
+        raise Exception("input not a file or dir")  # make it if not pdf or dir
+    print(accounted)
     return None
 
-sfile = '../CC_Statements' # put particular statement here
-output = apply(sfile)
+sfile = Path.home() / "Downloads/RBC/RBC_CC" # put particular statement here
+if __name__ == "__main__":
+    ## make sfile something you give in he cli
+    output = apply(sfile)
 # trdf, acctdf = apply(sfile)

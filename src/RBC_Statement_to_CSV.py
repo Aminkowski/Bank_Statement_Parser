@@ -1,5 +1,6 @@
 import re
 import os
+# from pathlib import Path
 import pandas as pd
 from pdfminer.high_level import extract_text
 
@@ -189,7 +190,7 @@ def check(acct, trns):
     else:
         raise RuntimeError("Potentially missed a transaction")
 
-def main(file):
+def main(file, output_directory):
     print(file)
     transactions, accountdata = PDFtoLists(file)
     acctVals = acctDict(accountdata)
@@ -198,9 +199,11 @@ def main(file):
     trdf = pd.DataFrame(transactions)
     acctdf = pd.Series(acctVals, name='amount')
     # print(len(trdf), len(acctdf))
-    date = re.search(r"\d{4}-\d{2}-\d{2}", file).group(0)
-    trdf.to_csv(f"../CC_Transaction_CSVs/CC_{date}.csv")
-    acctdf.to_csv(f"../CC_MetaData_CSVs/CCdata_{date}.csv")
+    date = re.search(r"\d{4}-\d{2}-\d{2}", str(file)).group(0)
+    # trdf.to_csv(f"../CC_Transaction_CSVs/CC_{date}.csv")
+    # acctdf.to_csv(f"../CC_MetaData_CSVs/CCdata_{date}.csv")
+    trdf.to_csv(f"{output_directory}/CC_{date}.csv")
+    acctdf.to_csv(f"{output_directory}/CCdata_{date}.csv")
     # reprParsed(transactions, acctVals)
     return (trdf, acctdf)
 
@@ -218,3 +221,5 @@ def main(file):
 # for i in actd:
 #     print(i, actd[i])
 # print(f"length of the dict = {len(actd)}")
+# script_dir = Path(__file__).resolve().parent
+# cc_dir = Path.home() / "Downloads/RBC/RBC_CC"
